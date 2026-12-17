@@ -1,4 +1,4 @@
-# LCFloatingReturn 0.1.1
+# LCFloatingReturn 0.1.2
 
 这是一个面向 LiveContainer / SideStore Guest 的精简悬浮返回按钮插件。
 

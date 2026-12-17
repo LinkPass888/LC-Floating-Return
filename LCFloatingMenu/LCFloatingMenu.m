@@ -10,7 +10,7 @@
 #import <math.h>
 #import <stdlib.h>
 
-#define FM_MENU_VERSION @"0.1.1"
+#define FM_MENU_VERSION @"0.1.2"
 
 #import "../LCOrbit/Core/LCOrbitCore.h"
 #import "../LCOrbit/Core/LCOrbitHost.h"
