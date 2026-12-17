@@ -15,8 +15,14 @@
     if(!event || event.type==UIEventTypeTouches) {
         [NSNotificationCenter.defaultCenter postNotificationName:@"LCOrbitScreenTouchedNotification" object:nil];
     }
-    UIView *target=[super hitTest:point withEvent:event];
-    return target==self || target==self.rootViewController.view?nil:target;
+    // Ask the root view directly instead of super: UIWindow's own
+    // hitTest can claim touches through container views UIKit inserts
+    // around the root view controller (seen on iPad), swallowing every
+    // touch outside the overlay controls.
+    UIView *root=self.rootViewController.view;
+    if(!root) return nil;
+    UIView *target=[root hitTest:[self convertPoint:point toView:root] withEvent:event];
+    return target==root?nil:target;
 }
 @end
 
