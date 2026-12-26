@@ -22,7 +22,7 @@ required=[
  'docksLeft',
  '- (void)closeSettings',
  'LCFloatingMenuRegisterWithOrbit',
- 'FM_MENU_VERSION @"0.1.2"',
+ 'FM_MENU_VERSION @"0.1.3"',
  'LCOrbitOverlayManager',
  'FMHiddenGuestAppIdentities',
  'hiddenGuestApps',
