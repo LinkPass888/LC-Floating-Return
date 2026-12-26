@@ -292,13 +292,6 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
 @interface FMStyleSettingsViewController : UITableViewController
 @property (nonatomic, copy) void (^onDone)(void);
 @property (nonatomic, copy) void (^onChange)(void);
-@property (nonatomic, strong) UIView *previewContainer;
-@property (nonatomic, strong) UIView *previewShadow;
-@property (nonatomic, strong) UIVisualEffectView *previewMaterial;
-@property (nonatomic, strong) UIImageView *previewIcon;
-@property (nonatomic, strong) NSLayoutConstraint *previewWidthConstraint;
-@property (nonatomic, strong) NSLayoutConstraint *previewHeightConstraint;
-@property (nonatomic, assign) BOOL previewLiquidGlass;
 @property (nonatomic, strong) UISegmentedControl *styleControl;
 @property (nonatomic, strong) UISegmentedControl *appearanceControl;
 @property (nonatomic, strong) UISlider *capsuleWidthSlider;
@@ -342,6 +335,31 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     return label;
 }
 
+- (void)applyOpaqueAppearance {
+    UIColor *groupedBg = UIColor.systemGroupedBackgroundColor;
+    self.view.backgroundColor = groupedBg;
+    self.view.opaque = YES;
+    self.tableView.backgroundColor = groupedBg;
+    self.tableView.backgroundView = nil;
+    self.tableView.opaque = YES;
+
+    UINavigationBarAppearance *bar = [UINavigationBarAppearance new];
+    [bar configureWithOpaqueBackground];
+    bar.backgroundColor = groupedBg;
+    self.navigationItem.standardAppearance = bar;
+    self.navigationItem.scrollEdgeAppearance = bar;
+    self.navigationItem.compactAppearance = bar;
+    if (self.navigationController) {
+        self.navigationController.view.backgroundColor = groupedBg;
+        self.navigationController.view.opaque = YES;
+        self.navigationController.navigationBar.translucent = NO;
+        self.navigationController.navigationBar.backgroundColor = groupedBg;
+        self.navigationController.navigationBar.standardAppearance = bar;
+        self.navigationController.navigationBar.scrollEdgeAppearance = bar;
+        self.navigationController.navigationBar.compactAppearance = bar;
+    }
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"悬浮返回按钮";
@@ -349,6 +367,7 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
         initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                              target:self
                              action:@selector(doneTapped)];
+    [self applyOpaqueAppearance];
 
     // Droplet (raw 1) was removed; persist migration to capsule.
     FMOrbStyle style = FMOrbStylePref();
@@ -356,24 +375,6 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     if ([storedRaw isKindOfClass:NSNumber.class] && [storedRaw integerValue] != style) {
         FMSetNumberPref(@"orbHandleStyle", @(style));
     }
-
-    self.previewContainer = [UIView new];
-    self.previewContainer.backgroundColor = UIColor.clearColor;
-    self.previewContainer.userInteractionEnabled = NO;
-    self.previewContainer.translatesAutoresizingMaskIntoConstraints = NO;
-    self.previewWidthConstraint = [self.previewContainer.widthAnchor constraintEqualToConstant:22.0];
-    self.previewHeightConstraint = [self.previewContainer.heightAnchor constraintEqualToConstant:66.0];
-    [NSLayoutConstraint activateConstraints:@[self.previewWidthConstraint, self.previewHeightConstraint]];
-    self.previewShadow = FMCreateShadowView();
-    [self.previewContainer addSubview:self.previewShadow];
-    BOOL liquidGlass = NO;
-    self.previewMaterial = FMCreateMaterialView(&liquidGlass);
-    self.previewLiquidGlass = liquidGlass;
-    [self.previewContainer addSubview:self.previewMaterial];
-    self.previewIcon = [UIImageView new];
-    self.previewIcon.contentMode = UIViewContentModeCenter;
-    self.previewIcon.userInteractionEnabled = NO;
-    [self.previewMaterial.contentView addSubview:self.previewIcon];
 
     self.styleControl = [[UISegmentedControl alloc] initWithItems:@[@"胶囊", @"圆球"]];
     self.styleControl.selectedSegmentIndex = (style == FMOrbStyleCircle) ? 1 : 0;
@@ -418,37 +419,14 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     self.showInHostSwitch.on = [[FMPrefs() objectForKey:FMPrefKey(@"showInHostUI")] boolValue];
     [self.showInHostSwitch addTarget:self action:@selector(showInHostChanged:) forControlEvents:UIControlEventValueChanged];
     self.hiddenGuestIdentities = [FMHiddenGuestAppIdentities() mutableCopy];
-
-    [self updatePreview];
 }
 
-- (void)updatePreview {
-    FMOrbStyle style = FMOrbStylePref();
-    CGFloat scale = FMOrbScale();
-    CGFloat cw = FMCapsuleWidthPref();
-    CGFloat ch = FMCapsuleHeightPref();
-    CGSize size = FMOrbSizeForStyle(style, scale, cw, ch);
-    self.previewWidthConstraint.constant = size.width;
-    self.previewHeightConstraint.constant = size.height;
-    CGRect bounds = CGRectMake(0, 0, size.width, size.height);
-    self.previewShadow.frame = bounds;
-    self.previewMaterial.frame = bounds;
-    self.previewIcon.frame = self.previewMaterial.bounds;
-    FMApplyButtonVisuals(self.previewContainer,
-                         self.previewShadow,
-                         self.previewMaterial,
-                         self.previewIcon,
-                         style,
-                         scale,
-                         size,
-                         FMAppearancePref(),
-                         FMOrbRightSidePref(),
-                         FMOrbOpacityPref(),
-                         self.previewLiquidGlass);
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self applyOpaqueAppearance];
 }
 
 - (void)notifyChange {
-    [self updatePreview];
     if (self.onChange) self.onChange();
 }
 
@@ -575,7 +553,7 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView;
-    if (section == 0) return 3;
+    if (section == 0) return 2;
     if (section == 1) return FMOrbStylePref() == FMOrbStyleCapsule ? 5 : 4;
     return self.guestApps.count + 2;
 }
@@ -594,16 +572,10 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     return nil;
 }
 
-- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == 0 && indexPath.row == 0) {
-        return 132.0;
-    }
-    return UITableViewAutomaticDimension;
-}
-
 - (UITableViewCell *)makeSliderCellWithTitle:(NSString *)titleText valueLabel:(UILabel *)valLabel slider:(UISlider *)slider {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
 
     UILabel *title = [UILabel new];
     title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
@@ -631,6 +603,7 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     (void)tableView;
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
 
     if (indexPath.section == 2) {
         if (indexPath.row == 0) {
@@ -658,22 +631,10 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     }
 
     if (indexPath.section == 0) {
-        if (indexPath.row == 0) {
-            cell.backgroundColor = UIColor.clearColor;
-            cell.contentView.backgroundColor = UIColor.clearColor;
-            [self.previewContainer removeFromSuperview];
-            [cell.contentView addSubview:self.previewContainer];
-            [NSLayoutConstraint activateConstraints:@[
-                [self.previewContainer.centerXAnchor constraintEqualToAnchor:cell.contentView.centerXAnchor],
-                [self.previewContainer.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
-            ]];
-            [self updatePreview];
-            return cell;
-        }
         UILabel *title = [UILabel new];
         title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
-        title.text = indexPath.row == 1 ? @"形状样式" : @"主题配色";
-        UISegmentedControl *seg = indexPath.row == 1 ? self.styleControl : self.appearanceControl;
+        title.text = indexPath.row == 0 ? @"形状样式" : @"主题配色";
+        UISegmentedControl *seg = indexPath.row == 0 ? self.styleControl : self.appearanceControl;
 
         UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, seg]];
         stack.axis = UILayoutConstraintAxisVertical;
@@ -1022,8 +983,12 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     };
 
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    nav.view.opaque = YES;
     UIWindow *win = [[UIWindow alloc] initWithWindowScene:scene];
     win.frame = scene.coordinateSpace.bounds;
+    win.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    win.opaque = YES;
     win.windowLevel = UIWindowLevelNormal + 70;
     win.rootViewController = nav;
     self.settingsWindow = win;
