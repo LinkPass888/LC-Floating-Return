@@ -7,7 +7,6 @@
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
-#import <objc/message.h>
 #import <math.h>
 #import <stdlib.h>
 
@@ -124,22 +123,12 @@ static CGSize FMOrbSizeForStyle(FMOrbStyle style, CGFloat scale, CGFloat capsule
 
 static UIVisualEffect *FMCreateMaterialEffect(BOOL *outLiquidGlass) {
     if (outLiquidGlass) *outLiquidGlass = NO;
-    // Resolve UIGlassEffect dynamically so builds on Xcode 16.x (iOS 18 SDK)
-    // still get native Liquid Glass when running on iOS 26+.
     if (@available(iOS 26.0, *)) {
-        Class glassClass = NSClassFromString(@"UIGlassEffect");
-        SEL factory = NSSelectorFromString(@"effectWithStyle:");
-        if (glassClass && [glassClass respondsToSelector:factory]) {
-            id effect = ((id (*)(id, SEL, NSInteger))objc_msgSend)(glassClass, factory, 0);
-            if ([effect isKindOfClass:UIVisualEffect.class]) {
-                SEL setInteractive = NSSelectorFromString(@"setInteractive:");
-                if ([effect respondsToSelector:setInteractive]) {
-                    ((void (*)(id, SEL, BOOL))objc_msgSend)(effect, setInteractive, YES);
-                }
-                if (outLiquidGlass) *outLiquidGlass = YES;
-                return (UIVisualEffect *)effect;
-            }
-        }
+        UIGlassEffect *glass =
+            [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
+        glass.interactive = YES;
+        if (outLiquidGlass) *outLiquidGlass = YES;
+        return glass;
     }
     return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
 }
