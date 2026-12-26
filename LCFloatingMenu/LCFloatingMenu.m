@@ -247,6 +247,7 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
 
 @interface FMOrbButtonView : UIView
 @property (nonatomic, assign) BOOL docksLeft;
+- (void)setPressed:(BOOL)pressed;
 @end
 
 @implementation FMOrbButtonView
@@ -259,6 +260,34 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     CGFloat x = self.docksLeft ? 0.0 : CGRectGetWidth(self.bounds) - width;
     CGRect hit = CGRectMake(x, (CGRectGetHeight(self.bounds) - height) * 0.5, width, height);
     return CGRectContainsPoint(hit, point);
+}
+
+- (void)setPressed:(BOOL)pressed {
+    [UIView animateWithDuration:0.16
+                          delay:0
+                        options:UIViewAnimationOptionAllowUserInteraction |
+                                UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+                         self.transform = pressed
+                             ? CGAffineTransformMakeScale(0.92, 0.92)
+                             : CGAffineTransformIdentity;
+                     }
+                     completion:nil];
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesBegan:touches withEvent:event];
+    [self setPressed:YES];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesEnded:touches withEvent:event];
+    [self setPressed:NO];
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesCancelled:touches withEvent:event];
+    [self setPressed:NO];
 }
 @end
 
@@ -943,6 +972,7 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
 
     if (pan.state == UIGestureRecognizerStateBegan) {
         self.isDragging = YES;
+        [(FMOrbButtonView *)self.orbView setPressed:NO];
         [self wakeFromIdle];
     } else if (pan.state == UIGestureRecognizerStateChanged) {
         CGPoint delta = [pan translationInView:self.hostView];
@@ -968,6 +998,7 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
 
 - (void)handleLongPress:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateBegan) return;
+    [(FMOrbButtonView *)self.orbView setPressed:NO];
     [self wakeFromIdle];
     [self openSettingsInScene:self.window.windowScene ?: [LCOrbitHost activeScene]];
 }
