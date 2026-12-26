@@ -1,12 +1,13 @@
 //
 //  LCFloatingMenu.m (Minimal Return-Only Edition)
 //  Only keeps: draggable edge-snapping floating button, tap to return to LiveContainer,
-//  and custom style / size / opacity / appearance settings.
-//  Removed: multi-app switcher, drawer panel, PiPManager queries, haptics, auto-updater.
+//  and custom glass appearance / size / edge margin / opacity / idle opacity settings.
+//  Removed: droplet style, multi-app switcher, drawer panel, PiPManager queries, haptics, auto-updater.
 //
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #import <math.h>
 #import <stdlib.h>
 
@@ -22,7 +23,7 @@
 
 typedef NS_ENUM(NSInteger, FMOrbStyle) {
     FMOrbStyleCapsule = 0,
-    FMOrbStyleDroplet = 1,
+    // 1 was the droplet style, removed; stored values read as capsule.
     FMOrbStyleCircle  = 2,
 };
 
@@ -72,12 +73,32 @@ static CGFloat FMOrbScale(void) {
     return FMFloatPref(@"orbScale", 1.0, 0.6, 1.8);
 }
 
+static CGFloat FMCapsuleWidthPref(void) {
+    return round(FMFloatPref(@"orbCapsuleWidth", 22.0, 14.0, 40.0));
+}
+
+static CGFloat FMCapsuleHeightPref(void) {
+    return round(FMFloatPref(@"orbCapsuleHeight", 66.0, 36.0, 110.0));
+}
+
 static FMOrbStyle FMOrbStylePref(void) {
-    return (FMOrbStyle)FMIntPref(@"orbHandleStyle", FMOrbStyleCapsule, FMOrbStyleCapsule, FMOrbStyleCircle);
+    id val = [FMPrefs() objectForKey:FMPrefKey(@"orbHandleStyle")];
+    return [val isKindOfClass:NSNumber.class] && [val integerValue] == FMOrbStyleCircle
+        ? FMOrbStyleCircle : FMOrbStyleCapsule;
 }
 
 static CGFloat FMOrbOpacityPref(void) {
     return FMFloatPref(@"orbOpacity", 0.78, 0.25, 1.0);
+}
+
+static CGFloat FMOrbIdleOpacityPref(void) {
+    return FMFloatPref(@"orbIdleOpacity", 0.35, 0.1, 1.0);
+}
+
+static CGFloat FMEffectiveEdgeMargin(FMOrbStyle style) {
+    CGFloat fallback = (style == FMOrbStyleCapsule) ? 5.0 : 10.0;
+    CGFloat stored = FMFloatPref(@"orbEdgeMargin", -1.0, -1.0, 20.0);
+    return stored >= 0.0 ? round(stored) : fallback;
 }
 
 static FMAppearanceMode FMAppearancePref(void) {
@@ -91,6 +112,102 @@ static BOOL FMOrbRightSidePref(void) {
 
 static CGFloat FMOrbYRatioPref(void) {
     return FMFloatPref(@"orbYRatio", 0.48, 0.08, 0.92);
+}
+
+static CGSize FMOrbSizeForStyle(FMOrbStyle style, CGFloat scale, CGFloat capsuleWidth, CGFloat capsuleHeight) {
+    if (style == FMOrbStyleCircle) {
+        return CGSizeMake(round(46.0 * scale), round(46.0 * scale));
+    }
+    return CGSizeMake(round(FMClamp(capsuleWidth, 14.0, 40.0)),
+                      round(FMClamp(capsuleHeight, 36.0, 110.0)));
+}
+
+static UIVisualEffect *FMCreateMaterialEffect(BOOL *outLiquidGlass) {
+    if (outLiquidGlass) *outLiquidGlass = NO;
+    // Resolve UIGlassEffect dynamically so builds on Xcode 16.x (iOS 18 SDK)
+    // still get native Liquid Glass when running on iOS 26+.
+    if (@available(iOS 26.0, *)) {
+        Class glassClass = NSClassFromString(@"UIGlassEffect");
+        SEL factory = NSSelectorFromString(@"effectWithStyle:");
+        if (glassClass && [glassClass respondsToSelector:factory]) {
+            id effect = ((id (*)(id, SEL, NSInteger))objc_msgSend)(glassClass, factory, 0);
+            if ([effect isKindOfClass:UIVisualEffect.class]) {
+                SEL setInteractive = NSSelectorFromString(@"setInteractive:");
+                if ([effect respondsToSelector:setInteractive]) {
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(effect, setInteractive, YES);
+                }
+                if (outLiquidGlass) *outLiquidGlass = YES;
+                return (UIVisualEffect *)effect;
+            }
+        }
+    }
+    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
+}
+
+static void FMApplyButtonVisuals(UIView *container,
+                                 UIView *shadowView,
+                                 UIVisualEffectView *materialView,
+                                 UIImageView *iconView,
+                                 FMOrbStyle style,
+                                 CGFloat scale,
+                                 CGSize size,
+                                 FMAppearanceMode mode,
+                                 BOOL rightSide,
+                                 CGFloat alpha,
+                                 BOOL liquidGlass) {
+    container.overrideUserInterfaceStyle =
+        mode == FMAppearanceLight ? UIUserInterfaceStyleLight
+        : mode == FMAppearanceDark ? UIUserInterfaceStyleDark
+                                   : UIUserInterfaceStyleUnspecified;
+    container.alpha = alpha;
+
+    CGFloat cornerRadius = size.width * 0.5;
+    CACornerMask all = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner |
+                       kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+    materialView.layer.cornerCurve = kCACornerCurveContinuous;
+    materialView.layer.cornerRadius = cornerRadius;
+    materialView.layer.maskedCorners = all;
+    // Liquid glass draws its own edge highlight; the hairline border
+    // is only for the pre-iOS 26 material fallback.
+    materialView.layer.borderWidth = liquidGlass ? 0.0 : 0.5;
+    materialView.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.6].CGColor;
+
+    shadowView.layer.shadowPath =
+        [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, size.width, size.height)
+                                   cornerRadius:cornerRadius].CGPath;
+
+    CGFloat symbolPt = FMClamp((style == FMOrbStyleCircle ? 19.0 : 13.0) * scale, 10.0, 27.0);
+    UIImageSymbolConfiguration *cfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:symbolPt
+                                                        weight:UIImageSymbolWeightSemibold];
+    NSString *symbolName = (style == FMOrbStyleCircle)
+        ? @"house.fill"
+        : (rightSide ? @"chevron.left" : @"chevron.right");
+    iconView.image = [UIImage systemImageNamed:symbolName withConfiguration:cfg];
+    iconView.tintColor = UIColor.labelColor;
+}
+
+static UIView *FMCreateShadowView(void) {
+    UIView *shadow = [UIView new];
+    shadow.backgroundColor = UIColor.clearColor;
+    shadow.layer.shadowColor = UIColor.blackColor.CGColor;
+    shadow.layer.shadowOpacity = 0.18f;
+    shadow.layer.shadowRadius = 10.0;
+    shadow.layer.shadowOffset = CGSizeMake(0, 3);
+    shadow.userInteractionEnabled = NO;
+    return shadow;
+}
+
+static UIVisualEffectView *FMCreateMaterialView(BOOL *outLiquidGlass) {
+    BOOL liquidGlass = NO;
+    UIVisualEffect *effect = FMCreateMaterialEffect(&liquidGlass);
+    if (outLiquidGlass) *outLiquidGlass = liquidGlass;
+    UIVisualEffectView *material = [[UIVisualEffectView alloc] initWithEffect:effect];
+    material.clipsToBounds = YES;
+    material.layer.cornerCurve = kCACornerCurveContinuous;
+    material.layer.borderWidth = liquidGlass ? 0.0 : 0.5;
+    material.userInteractionEnabled = NO;
+    return material;
 }
 
 // Store only explicit exclusions so apps installed later are visible by default.
@@ -163,11 +280,15 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
 @property (nonatomic, weak) UIWindow *window;
 @property (nonatomic, strong) FMOverlayHostView *hostView;
 @property (nonatomic, strong) UIView *orbView;
+@property (nonatomic, strong) UIView *shadowView;
 @property (nonatomic, strong) UIVisualEffectView *blurView;
 @property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, assign) BOOL usesLiquidGlass;
 @property (nonatomic, strong) UIWindow *settingsWindow;
 @property (nonatomic, weak) UIWindow *previousKeyWindow;
 @property (nonatomic, assign) BOOL isDragging;
+@property (nonatomic, strong) NSTimer *idleTimer;
+@property (nonatomic, assign) BOOL idle;
 
 + (instancetype)shared;
 - (void)installIfPossible;
@@ -177,17 +298,32 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
 - (void)closeSettings;
 @end
 
-#pragma mark - Minimal Style & Size Settings View Controller
+#pragma mark - Appearance & Visibility Settings View Controller
 
 @interface FMStyleSettingsViewController : UITableViewController
 @property (nonatomic, copy) void (^onDone)(void);
 @property (nonatomic, copy) void (^onChange)(void);
+@property (nonatomic, strong) UIView *previewContainer;
+@property (nonatomic, strong) UIView *previewShadow;
+@property (nonatomic, strong) UIVisualEffectView *previewMaterial;
+@property (nonatomic, strong) UIImageView *previewIcon;
+@property (nonatomic, strong) NSLayoutConstraint *previewWidthConstraint;
+@property (nonatomic, strong) NSLayoutConstraint *previewHeightConstraint;
+@property (nonatomic, assign) BOOL previewLiquidGlass;
 @property (nonatomic, strong) UISegmentedControl *styleControl;
 @property (nonatomic, strong) UISegmentedControl *appearanceControl;
+@property (nonatomic, strong) UISlider *capsuleWidthSlider;
+@property (nonatomic, strong) UILabel *capsuleWidthLabel;
+@property (nonatomic, strong) UISlider *capsuleHeightSlider;
+@property (nonatomic, strong) UILabel *capsuleHeightLabel;
 @property (nonatomic, strong) UISlider *scaleSlider;
 @property (nonatomic, strong) UILabel *scaleValueLabel;
+@property (nonatomic, strong) UISlider *edgeMarginSlider;
+@property (nonatomic, strong) UILabel *edgeMarginLabel;
 @property (nonatomic, strong) UISlider *opacitySlider;
 @property (nonatomic, strong) UILabel *opacityValueLabel;
+@property (nonatomic, strong) UISlider *idleOpacitySlider;
+@property (nonatomic, strong) UILabel *idleOpacityLabel;
 @property (nonatomic, copy) NSArray<NSDictionary *> *guestApps;
 @property (nonatomic, strong) NSMutableSet<NSString *> *hiddenGuestIdentities;
 @property (nonatomic, strong) UISwitch *showInHostSwitch;
@@ -199,6 +335,24 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     return [super initWithStyle:UITableViewStyleInsetGrouped];
 }
 
+- (UISlider *)makeSliderWithMin:(float)min max:(float)max value:(float)value action:(SEL)action {
+    UISlider *slider = [UISlider new];
+    slider.minimumValue = min;
+    slider.maximumValue = max;
+    slider.value = value;
+    [slider addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    return slider;
+}
+
+- (UILabel *)makeValueLabelWithText:(NSString *)text {
+    UILabel *label = [UILabel new];
+    label.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];
+    label.textColor = UIColor.secondaryLabelColor;
+    label.textAlignment = NSTextAlignmentRight;
+    label.text = text;
+    return label;
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"悬浮返回按钮";
@@ -207,37 +361,62 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
                              target:self
                              action:@selector(doneTapped)];
 
-    self.styleControl = [[UISegmentedControl alloc] initWithItems:@[@"胶囊", @"水滴", @"圆球"]];
-    self.styleControl.selectedSegmentIndex = FMOrbStylePref();
+    // Droplet (raw 1) was removed; persist migration to capsule.
+    FMOrbStyle style = FMOrbStylePref();
+    id storedRaw = [FMPrefs() objectForKey:FMPrefKey(@"orbHandleStyle")];
+    if ([storedRaw isKindOfClass:NSNumber.class] && [storedRaw integerValue] != style) {
+        FMSetNumberPref(@"orbHandleStyle", @(style));
+    }
+
+    self.previewContainer = [UIView new];
+    self.previewContainer.backgroundColor = UIColor.clearColor;
+    self.previewContainer.userInteractionEnabled = NO;
+    self.previewContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    self.previewWidthConstraint = [self.previewContainer.widthAnchor constraintEqualToConstant:22.0];
+    self.previewHeightConstraint = [self.previewContainer.heightAnchor constraintEqualToConstant:66.0];
+    [NSLayoutConstraint activateConstraints:@[self.previewWidthConstraint, self.previewHeightConstraint]];
+    self.previewShadow = FMCreateShadowView();
+    [self.previewContainer addSubview:self.previewShadow];
+    BOOL liquidGlass = NO;
+    self.previewMaterial = FMCreateMaterialView(&liquidGlass);
+    self.previewLiquidGlass = liquidGlass;
+    [self.previewContainer addSubview:self.previewMaterial];
+    self.previewIcon = [UIImageView new];
+    self.previewIcon.contentMode = UIViewContentModeCenter;
+    self.previewIcon.userInteractionEnabled = NO;
+    [self.previewMaterial.contentView addSubview:self.previewIcon];
+
+    self.styleControl = [[UISegmentedControl alloc] initWithItems:@[@"胶囊", @"圆球"]];
+    self.styleControl.selectedSegmentIndex = (style == FMOrbStyleCircle) ? 1 : 0;
     [self.styleControl addTarget:self action:@selector(styleChanged:) forControlEvents:UIControlEventValueChanged];
 
     self.appearanceControl = [[UISegmentedControl alloc] initWithItems:@[@"跟随系统", @"浅色", @"深色"]];
     self.appearanceControl.selectedSegmentIndex = FMAppearancePref();
     [self.appearanceControl addTarget:self action:@selector(appearanceChanged:) forControlEvents:UIControlEventValueChanged];
 
-    self.scaleSlider = [UISlider new];
-    self.scaleSlider.minimumValue = 0.6f;
-    self.scaleSlider.maximumValue = 1.8f;
-    self.scaleSlider.value = (float)FMOrbScale();
-    [self.scaleSlider addTarget:self action:@selector(scaleChanged:) forControlEvents:UIControlEventValueChanged];
+    CGFloat cw = FMCapsuleWidthPref();
+    self.capsuleWidthSlider = [self makeSliderWithMin:14.0f max:40.0f value:(float)cw action:@selector(capsuleWidthChanged:)];
+    self.capsuleWidthLabel = [self makeValueLabelWithText:[NSString stringWithFormat:@"%d", (int)lround(cw)]];
 
-    self.scaleValueLabel = [UILabel new];
-    self.scaleValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];
-    self.scaleValueLabel.textColor = UIColor.secondaryLabelColor;
-    self.scaleValueLabel.textAlignment = NSTextAlignmentRight;
-    self.scaleValueLabel.text = [NSString stringWithFormat:@"%.2fx", self.scaleSlider.value];
+    CGFloat ch = FMCapsuleHeightPref();
+    self.capsuleHeightSlider = [self makeSliderWithMin:36.0f max:110.0f value:(float)ch action:@selector(capsuleHeightChanged:)];
+    self.capsuleHeightLabel = [self makeValueLabelWithText:[NSString stringWithFormat:@"%d", (int)lround(ch)]];
 
-    self.opacitySlider = [UISlider new];
-    self.opacitySlider.minimumValue = 0.25f;
-    self.opacitySlider.maximumValue = 1.0f;
-    self.opacitySlider.value = (float)FMOrbOpacityPref();
-    [self.opacitySlider addTarget:self action:@selector(opacityChanged:) forControlEvents:UIControlEventValueChanged];
+    CGFloat sc = FMOrbScale();
+    self.scaleSlider = [self makeSliderWithMin:0.6f max:1.8f value:(float)sc action:@selector(scaleChanged:)];
+    self.scaleValueLabel = [self makeValueLabelWithText:[NSString stringWithFormat:@"%.2fx", sc]];
 
-    self.opacityValueLabel = [UILabel new];
-    self.opacityValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];
-    self.opacityValueLabel.textColor = UIColor.secondaryLabelColor;
-    self.opacityValueLabel.textAlignment = NSTextAlignmentRight;
-    self.opacityValueLabel.text = [NSString stringWithFormat:@"%d%%", (int)lroundf(self.opacitySlider.value * 100.0f)];
+    CGFloat margin = FMEffectiveEdgeMargin(style);
+    self.edgeMarginSlider = [self makeSliderWithMin:0.0f max:20.0f value:(float)margin action:@selector(edgeMarginChanged:)];
+    self.edgeMarginLabel = [self makeValueLabelWithText:[NSString stringWithFormat:@"%d", (int)lround(margin)]];
+
+    CGFloat op = FMOrbOpacityPref();
+    self.opacitySlider = [self makeSliderWithMin:0.25f max:1.0f value:(float)op action:@selector(opacityChanged:)];
+    self.opacityValueLabel = [self makeValueLabelWithText:[NSString stringWithFormat:@"%d%%", (int)lround(op * 100.0)]];
+
+    CGFloat idleOp = FMOrbIdleOpacityPref();
+    self.idleOpacitySlider = [self makeSliderWithMin:0.1f max:1.0f value:(float)idleOp action:@selector(idleOpacityChanged:)];
+    self.idleOpacityLabel = [self makeValueLabelWithText:[NSString stringWithFormat:@"%d%%", (int)lround(idleOp * 100.0)]];
 
     NSMutableArray *apps = [NSMutableArray array];
     for (NSDictionary *app in [LCOrbitGuestService installedApps]) {
@@ -250,6 +429,38 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     self.showInHostSwitch.on = [[FMPrefs() objectForKey:FMPrefKey(@"showInHostUI")] boolValue];
     [self.showInHostSwitch addTarget:self action:@selector(showInHostChanged:) forControlEvents:UIControlEventValueChanged];
     self.hiddenGuestIdentities = [FMHiddenGuestAppIdentities() mutableCopy];
+
+    [self updatePreview];
+}
+
+- (void)updatePreview {
+    FMOrbStyle style = FMOrbStylePref();
+    CGFloat scale = FMOrbScale();
+    CGFloat cw = FMCapsuleWidthPref();
+    CGFloat ch = FMCapsuleHeightPref();
+    CGSize size = FMOrbSizeForStyle(style, scale, cw, ch);
+    self.previewWidthConstraint.constant = size.width;
+    self.previewHeightConstraint.constant = size.height;
+    CGRect bounds = CGRectMake(0, 0, size.width, size.height);
+    self.previewShadow.frame = bounds;
+    self.previewMaterial.frame = bounds;
+    self.previewIcon.frame = self.previewMaterial.bounds;
+    FMApplyButtonVisuals(self.previewContainer,
+                         self.previewShadow,
+                         self.previewMaterial,
+                         self.previewIcon,
+                         style,
+                         scale,
+                         size,
+                         FMAppearancePref(),
+                         FMOrbRightSidePref(),
+                         FMOrbOpacityPref(),
+                         self.previewLiquidGlass);
+}
+
+- (void)notifyChange {
+    [self updatePreview];
+    if (self.onChange) self.onChange();
 }
 
 - (void)doneTapped {
@@ -257,25 +468,60 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
 }
 
 - (void)styleChanged:(UISegmentedControl *)sender {
-    FMSetNumberPref(@"orbHandleStyle", @(sender.selectedSegmentIndex));
-    if (self.onChange) self.onChange();
+    FMOrbStyle style = (sender.selectedSegmentIndex == 1) ? FMOrbStyleCircle : FMOrbStyleCapsule;
+    FMSetNumberPref(@"orbHandleStyle", @(style));
+    CGFloat margin = FMEffectiveEdgeMargin(style);
+    self.edgeMarginSlider.value = (float)margin;
+    self.edgeMarginLabel.text = [NSString stringWithFormat:@"%d", (int)lround(margin)];
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:1] withRowAnimation:UITableViewRowAnimationNone];
+    [self notifyChange];
 }
 
 - (void)appearanceChanged:(UISegmentedControl *)sender {
     FMSetNumberPref(@"appearanceMode", @(sender.selectedSegmentIndex));
-    if (self.onChange) self.onChange();
+    [self notifyChange];
+}
+
+- (void)capsuleWidthChanged:(UISlider *)sender {
+    CGFloat rounded = roundf(sender.value);
+    sender.value = (float)rounded;
+    self.capsuleWidthLabel.text = [NSString stringWithFormat:@"%d", (int)lround(rounded)];
+    FMSetNumberPref(@"orbCapsuleWidth", @(rounded));
+    [self notifyChange];
+}
+
+- (void)capsuleHeightChanged:(UISlider *)sender {
+    CGFloat rounded = roundf(sender.value);
+    sender.value = (float)rounded;
+    self.capsuleHeightLabel.text = [NSString stringWithFormat:@"%d", (int)lround(rounded)];
+    FMSetNumberPref(@"orbCapsuleHeight", @(rounded));
+    [self notifyChange];
 }
 
 - (void)scaleChanged:(UISlider *)sender {
     self.scaleValueLabel.text = [NSString stringWithFormat:@"%.2fx", sender.value];
     FMSetNumberPref(@"orbScale", @(sender.value));
-    if (self.onChange) self.onChange();
+    [self notifyChange];
+}
+
+- (void)edgeMarginChanged:(UISlider *)sender {
+    CGFloat rounded = roundf(sender.value);
+    sender.value = (float)rounded;
+    self.edgeMarginLabel.text = [NSString stringWithFormat:@"%d", (int)lround(rounded)];
+    FMSetNumberPref(@"orbEdgeMargin", @(rounded));
+    [self notifyChange];
 }
 
 - (void)opacityChanged:(UISlider *)sender {
     self.opacityValueLabel.text = [NSString stringWithFormat:@"%d%%", (int)lroundf(sender.value * 100.0f)];
     FMSetNumberPref(@"orbOpacity", @(sender.value));
-    if (self.onChange) self.onChange();
+    [self notifyChange];
+}
+
+- (void)idleOpacityChanged:(UISlider *)sender {
+    self.idleOpacityLabel.text = [NSString stringWithFormat:@"%d%%", (int)lroundf(sender.value * 100.0f)];
+    FMSetNumberPref(@"orbIdleOpacity", @(sender.value));
+    [self notifyChange];
 }
 
 - (void)showInHostChanged:(UISwitch *)sender {
@@ -297,7 +543,7 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
 
 - (void)restoreDefaults {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"恢复默认设置？"
-        message:@"将恢复悬浮按钮外观、位置和 App 显示范围。"
+        message:@"将恢复悬浮按钮外观、尺寸、位置和 App 显示范围。"
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -311,16 +557,24 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
             }
         }
         [FMPrefs() synchronize];
-        strongSelf.styleControl.selectedSegmentIndex = FMOrbStyleCapsule;
+        strongSelf.styleControl.selectedSegmentIndex = 0;
         strongSelf.appearanceControl.selectedSegmentIndex = FMAppearanceSystem;
+        strongSelf.capsuleWidthSlider.value = 22.0f;
+        strongSelf.capsuleWidthLabel.text = @"22";
+        strongSelf.capsuleHeightSlider.value = 66.0f;
+        strongSelf.capsuleHeightLabel.text = @"66";
         strongSelf.scaleSlider.value = 1.0f;
         strongSelf.scaleValueLabel.text = @"1.00x";
+        strongSelf.edgeMarginSlider.value = 5.0f;
+        strongSelf.edgeMarginLabel.text = @"5";
         strongSelf.opacitySlider.value = 0.78f;
         strongSelf.opacityValueLabel.text = @"78%";
+        strongSelf.idleOpacitySlider.value = 0.35f;
+        strongSelf.idleOpacityLabel.text = @"35%";
         strongSelf.showInHostSwitch.on = NO;
         strongSelf.hiddenGuestIdentities = [NSMutableSet set];
         [strongSelf.tableView reloadData];
-        if (strongSelf.onChange) strongSelf.onChange();
+        [strongSelf notifyChange];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -332,14 +586,15 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView;
-    if (section == 0 || section == 1) return 2;
+    if (section == 0) return 3;
+    if (section == 1) return FMOrbStylePref() == FMOrbStyleCapsule ? 5 : 4;
     return self.guestApps.count + 2;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
     if (section == 0) return @"外观样式";
-    if (section == 1) return @"大小与透明度";
+    if (section == 1) return @"尺寸与透明度";
     return @"在哪些 App 显示";
 }
 
@@ -348,6 +603,39 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     if (section == 1) return @"仅在已打开且启用本插件的 Guest App 中显示。";
     if (section == 2) return @"LC 主界面开关默认关闭；下方可独立选择哪些 Guest App 显示。";
     return nil;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0 && indexPath.row == 0) {
+        return 132.0;
+    }
+    return UITableViewAutomaticDimension;
+}
+
+- (UITableViewCell *)makeSliderCellWithTitle:(NSString *)titleText valueLabel:(UILabel *)valLabel slider:(UISlider *)slider {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+
+    UILabel *title = [UILabel new];
+    title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
+    title.text = titleText;
+
+    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[title, valLabel]];
+    header.axis = UILayoutConstraintAxisHorizontal;
+    header.distribution = UIStackViewDistributionEqualSpacing;
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header, slider]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 8;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [cell.contentView addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12],
+        [stack.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-12],
+        [stack.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+        [stack.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+    ]];
+    return cell;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -381,10 +669,22 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     }
 
     if (indexPath.section == 0) {
+        if (indexPath.row == 0) {
+            cell.backgroundColor = UIColor.clearColor;
+            cell.contentView.backgroundColor = UIColor.clearColor;
+            [self.previewContainer removeFromSuperview];
+            [cell.contentView addSubview:self.previewContainer];
+            [NSLayoutConstraint activateConstraints:@[
+                [self.previewContainer.centerXAnchor constraintEqualToAnchor:cell.contentView.centerXAnchor],
+                [self.previewContainer.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            ]];
+            [self updatePreview];
+            return cell;
+        }
         UILabel *title = [UILabel new];
         title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
-        title.text = indexPath.row == 0 ? @"形状样式" : @"主题配色";
-        UISegmentedControl *seg = indexPath.row == 0 ? self.styleControl : self.appearanceControl;
+        title.text = indexPath.row == 1 ? @"形状样式" : @"主题配色";
+        UISegmentedControl *seg = indexPath.row == 1 ? self.styleControl : self.appearanceControl;
 
         UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, seg]];
         stack.axis = UILayoutConstraintAxisVertical;
@@ -400,28 +700,18 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
         return cell;
     }
 
-    UILabel *title = [UILabel new];
-    title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
-    title.text = indexPath.row == 0 ? @"按钮大小" : @"透明度";
-    UILabel *valLabel = indexPath.row == 0 ? self.scaleValueLabel : self.opacityValueLabel;
-    UISlider *slider = indexPath.row == 0 ? self.scaleSlider : self.opacitySlider;
+    if (FMOrbStylePref() == FMOrbStyleCapsule) {
+        if (indexPath.row == 0) return [self makeSliderCellWithTitle:@"胶囊宽度" valueLabel:self.capsuleWidthLabel slider:self.capsuleWidthSlider];
+        if (indexPath.row == 1) return [self makeSliderCellWithTitle:@"胶囊高度" valueLabel:self.capsuleHeightLabel slider:self.capsuleHeightSlider];
+        if (indexPath.row == 2) return [self makeSliderCellWithTitle:@"贴边距离" valueLabel:self.edgeMarginLabel slider:self.edgeMarginSlider];
+        if (indexPath.row == 3) return [self makeSliderCellWithTitle:@"透明度" valueLabel:self.opacityValueLabel slider:self.opacitySlider];
+        return [self makeSliderCellWithTitle:@"闲置透明度" valueLabel:self.idleOpacityLabel slider:self.idleOpacitySlider];
+    }
 
-    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[title, valLabel]];
-    header.axis = UILayoutConstraintAxisHorizontal;
-    header.distribution = UIStackViewDistributionEqualSpacing;
-
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header, slider]];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 8;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [cell.contentView addSubview:stack];
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12],
-        [stack.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-12],
-        [stack.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
-        [stack.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
-    ]];
-    return cell;
+    if (indexPath.row == 0) return [self makeSliderCellWithTitle:@"按钮大小" valueLabel:self.scaleValueLabel slider:self.scaleSlider];
+    if (indexPath.row == 1) return [self makeSliderCellWithTitle:@"贴边距离" valueLabel:self.edgeMarginLabel slider:self.edgeMarginSlider];
+    if (indexPath.row == 2) return [self makeSliderCellWithTitle:@"透明度" valueLabel:self.opacityValueLabel slider:self.opacitySlider];
+    return [self makeSliderCellWithTitle:@"闲置透明度" valueLabel:self.idleOpacityLabel slider:self.idleOpacitySlider];
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -482,18 +772,21 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     if (self.orbView && self.orbView.superview == self.hostView) return;
 
     FMOrbButtonView *orb = [FMOrbButtonView new];
-    orb.clipsToBounds = YES;
+    orb.backgroundColor = UIColor.clearColor;
     orb.userInteractionEnabled = YES;
 
-    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]];
-    blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    blur.userInteractionEnabled = NO;
+    // Soft shadow lives on its own view so the material can clip.
+    UIView *shadow = FMCreateShadowView();
+    [orb addSubview:shadow];
+
+    BOOL liquidGlass = NO;
+    UIVisualEffectView *blur = FMCreateMaterialView(&liquidGlass);
     [orb addSubview:blur];
 
     UIImageView *icon = [UIImageView new];
     icon.contentMode = UIViewContentModeCenter;
     icon.userInteractionEnabled = NO;
-    [orb addSubview:icon];
+    [blur.contentView addSubview:icon];
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap:)];
     UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLongPress:)];
@@ -507,8 +800,10 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
 
     [self.hostView addSubview:orb];
     self.orbView = orb;
+    self.shadowView = shadow;
     self.blurView = blur;
     self.iconView = icon;
+    self.usesLiquidGlass = liquidGlass;
 }
 
 - (BOOL)shouldShowOrb {
@@ -537,24 +832,21 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     [self.orbitContext.overlays setModule:@"FloatingMenu" visible:visible];
     [self.orbitContext.overlays updateFrame];
     self.orbView.hidden = !visible;
-    if (!visible) return;
+    if (!visible) {
+        [self.idleTimer invalidate];
+        self.idleTimer = nil;
+        return;
+    }
 
     [self applyOrbAppearance];
     if (!self.isDragging) {
         [self layoutOrbAnimated:NO];
     }
+    if (!self.idleTimer) [self scheduleIdle];
 }
 
-- (CGSize)orbSizeForStyle:(FMOrbStyle)style scale:(CGFloat)scale {
-    switch (style) {
-        case FMOrbStyleCapsule:
-            return CGSizeMake(round(20.0 * scale), round(64.0 * scale));
-        case FMOrbStyleDroplet:
-            return CGSizeMake(round(28.0 * scale), round(52.0 * scale));
-        case FMOrbStyleCircle:
-        default:
-            return CGSizeMake(round(44.0 * scale), round(44.0 * scale));
-    }
+- (CGSize)currentOrbSize {
+    return FMOrbSizeForStyle(FMOrbStylePref(), FMOrbScale(), FMCapsuleWidthPref(), FMCapsuleHeightPref());
 }
 
 - (void)applyOrbAppearance {
@@ -564,49 +856,23 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     CGFloat scale = FMOrbScale();
     FMAppearanceMode mode = FMAppearancePref();
     BOOL rightSide = FMOrbRightSidePref();
+    CGFloat activeAlpha = FMOrbOpacityPref();
+    CGFloat idleAlpha = MIN(activeAlpha, FMOrbIdleOpacityPref());
+    CGFloat alpha = self.idle ? idleAlpha : activeAlpha;
+    CGSize sz = FMOrbSizeForStyle(style, scale, FMCapsuleWidthPref(), FMCapsuleHeightPref());
 
-    UIBlurEffectStyle blurStyle = UIBlurEffectStyleSystemChromeMaterial;
-    UIColor *tint = UIColor.labelColor;
-    UIColor *borderColor = [UIColor.labelColor colorWithAlphaComponent:0.18];
-
-    if (mode == FMAppearanceLight) {
-        blurStyle = UIBlurEffectStyleSystemMaterialLight;
-        tint = [UIColor colorWithWhite:0.12 alpha:0.92];
-        borderColor = [UIColor colorWithWhite:0.0 alpha:0.12];
-    } else if (mode == FMAppearanceDark) {
-        blurStyle = UIBlurEffectStyleSystemMaterialDark;
-        tint = [UIColor colorWithWhite:0.96 alpha:0.92];
-        borderColor = [UIColor colorWithWhite:1.0 alpha:0.22];
-    }
-
-    self.blurView.effect = [UIBlurEffect effectWithStyle:blurStyle];
-    self.orbView.alpha = FMOrbOpacityPref();
-    self.orbView.layer.borderWidth = 0.75;
-    self.orbView.layer.borderColor = borderColor.CGColor;
-
-    CGSize sz = [self orbSizeForStyle:style scale:scale];
     ((FMOrbButtonView *)self.orbView).docksLeft = !rightSide;
-    if (style == FMOrbStyleCircle) {
-        self.orbView.layer.cornerRadius = sz.width * 0.5;
-        self.orbView.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner |
-                                           kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
-    } else if (style == FMOrbStyleDroplet) {
-        self.orbView.layer.cornerRadius = sz.width * 0.65;
-        self.orbView.layer.maskedCorners = rightSide
-            ? (kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner)
-            : (kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner);
-    } else {
-        self.orbView.layer.cornerRadius = sz.width * 0.5;
-        self.orbView.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner |
-                                           kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
-    }
-
-    CGFloat symbolPt = FMClamp((style == FMOrbStyleCircle ? 18.0 : 13.0) * scale, 10.0, 26.0);
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:symbolPt
-                                                                                      weight:UIImageSymbolWeightSemibold];
-    NSString *symbolName = (style == FMOrbStyleCircle) ? @"house.fill" : (rightSide ? @"chevron.left" : @"chevron.right");
-    self.iconView.image = [UIImage systemImageNamed:symbolName withConfiguration:cfg];
-    self.iconView.tintColor = tint;
+    FMApplyButtonVisuals(self.orbView,
+                         self.shadowView,
+                         self.blurView,
+                         self.iconView,
+                         style,
+                         scale,
+                         sz,
+                         mode,
+                         rightSide,
+                         alpha,
+                         self.usesLiquidGlass);
 }
 
 - (void)layoutOrbAnimated:(BOOL)animated {
@@ -615,12 +881,11 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     if (bounds.size.width <= 0 || bounds.size.height <= 0) return;
 
     FMOrbStyle style = FMOrbStylePref();
-    CGFloat scale = FMOrbScale();
-    CGSize sz = [self orbSizeForStyle:style scale:scale];
+    CGSize sz = [self currentOrbSize];
     BOOL rightSide = FMOrbRightSidePref();
     UIEdgeInsets safe = self.hostView.safeAreaInsets;
 
-    CGFloat margin = (style == FMOrbStyleDroplet) ? 0.0 : (style == FMOrbStyleCapsule ? 4.0 : 8.0);
+    CGFloat margin = FMEffectiveEdgeMargin(style);
     CGFloat x = rightSide ? (bounds.size.width - sz.width - margin) : margin;
 
     CGFloat minY = safe.top + 12.0;
@@ -630,12 +895,13 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     CGRect target = CGRectMake(x, y, sz.width, sz.height);
     void (^applyFrame)(void) = ^{
         self.orbView.frame = target;
+        self.shadowView.frame = self.orbView.bounds;
         self.blurView.frame = self.orbView.bounds;
-        self.iconView.frame = self.orbView.bounds;
+        self.iconView.frame = self.blurView.bounds;
     };
 
     if (animated) {
-        [UIView animateWithDuration:0.28
+        [UIView animateWithDuration:0.3
                               delay:0
              usingSpringWithDamping:0.82
               initialSpringVelocity:0.3
@@ -644,6 +910,38 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
                          completion:nil];
     } else {
         applyFrame();
+    }
+}
+
+#pragma mark - Idle Fade
+
+- (void)scheduleIdle {
+    [self.idleTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.idleTimer = [NSTimer scheduledTimerWithTimeInterval:3.0
+                                                     repeats:NO
+                                                       block:^(NSTimer *timer) {
+        (void)timer;
+        [weakSelf enterIdle];
+    }];
+}
+
+- (void)enterIdle {
+    self.idleTimer = nil;
+    if (self.isDragging || self.settingsWindow) {
+        [self scheduleIdle];
+        return;
+    }
+    self.idle = YES;
+    [UIView animateWithDuration:0.4 animations:^{ [self applyOrbAppearance]; }];
+}
+
+- (void)wakeFromIdle {
+    [self.idleTimer invalidate];
+    self.idleTimer = nil;
+    if (self.idle) {
+        self.idle = NO;
+        [UIView animateWithDuration:0.2 animations:^{ [self applyOrbAppearance]; }];
     }
 }
 
@@ -656,6 +954,7 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
 
     if (pan.state == UIGestureRecognizerStateBegan) {
         self.isDragging = YES;
+        [self wakeFromIdle];
     } else if (pan.state == UIGestureRecognizerStateChanged) {
         CGPoint delta = [pan translationInView:self.hostView];
         [pan setTranslation:CGPointZero inView:self.hostView];
@@ -674,17 +973,21 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
         FMSetNumberPref(@"orbYRatio", @(ratio));
         [self applyOrbAppearance];
         [self layoutOrbAnimated:YES];
+        [self scheduleIdle];
     }
 }
 
 - (void)handleLongPress:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateBegan) return;
+    [self wakeFromIdle];
     [self openSettingsInScene:self.window.windowScene ?: [LCOrbitHost activeScene]];
 }
 
 - (void)handleTap:(UITapGestureRecognizer *)tap {
     if (tap.state != UIGestureRecognizerStateEnded) return;
+    [self wakeFromIdle];
     [self returnToLiveContainer];
+    [self scheduleIdle];
 }
 
 - (void)returnToLiveContainer {
@@ -710,6 +1013,8 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     if (!scene) scene = [LCOrbitHost activeScene];
     if (!scene || self.settingsWindow) return;
 
+    [self wakeFromIdle];
+
     for (UIWindow *candidate in scene.windows) {
         if (candidate.isKeyWindow && candidate != self.window) {
             self.previousKeyWindow = candidate;
@@ -721,6 +1026,7 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
     __weak typeof(self) weakSelf = self;
     vc.onDone = ^{ [weakSelf closeSettings]; };
     vc.onChange = ^{
+        [weakSelf wakeFromIdle];
         [weakSelf applyOrbAppearance];
         [weakSelf layoutOrbAnimated:NO];
         [weakSelf refreshUI];
@@ -747,13 +1053,18 @@ static NSSet<NSString *> *FMHiddenGuestAppIdentities(void) {
         [prior makeKeyWindow];
     }
     [self refreshUI];
+    [self scheduleIdle];
 }
 
 - (void)detachFromScene {
+    [self.idleTimer invalidate];
+    self.idleTimer = nil;
+    self.idle = NO;
     [self closeSettings];
     [self.hostView removeFromSuperview];
     self.hostView = nil;
     self.orbView = nil;
+    self.shadowView = nil;
     self.blurView = nil;
     self.iconView = nil;
     self.window = nil;
